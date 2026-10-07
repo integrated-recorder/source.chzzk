@@ -165,11 +165,13 @@ func (a *Adapter) Refresh(ctx context.Context, p protocol.RefreshParams) (protoc
 
 func (a *Adapter) resolveMedia(ctx context.Context, channelID string, detail *liveDetail) (protocol.MediaSource, error) {
 	var playback *playbackDocument
+	usedTimeMachinePlayback := false
 	if detail.TimeMachineActive {
 		// The dedicated time-machine endpoint is optional. Streamlink falls back
 		// to live-detail playback when this lookup fails or returns no document.
 		if timeMachine, err := a.api.livePlayback(ctx, channelID); err == nil && timeMachine != nil {
 			playback = timeMachine
+			usedTimeMachinePlayback = true
 		}
 	}
 	if playback == nil {
@@ -200,14 +202,28 @@ func (a *Adapter) resolveMedia(ctx context.Context, channelID string, detail *li
 	if err != nil {
 		return protocol.MediaSource{}, err
 	}
-	return protocol.MediaSource{
+	media := protocol.MediaSource{
 		Type:          "hls",
 		ManifestURL:   manifestURL,
 		SessionRef:    detail.LiveID,
 		Refresh:       refresh,
 		Metadata:      metadata,
 		RefreshPolicy: makeRefreshPolicy(manifestURL),
-	}, nil
+	}
+	if usedTimeMachinePlayback {
+		// Streamlink copies hdnts to __bgda__ for media requests from this
+		// playback source. Core applies this bounded transform to media scope.
+		media.RequestPolicy = &protocol.RequestPolicy{URLTransform: &protocol.URLTransformPolicy{
+			Rules: []protocol.URLTransformRule{{
+				Scopes: []protocol.ResourceRequestScope{protocol.RequestScopeMedia},
+				QueryParameters: []protocol.QueryParameterPropagation{{
+					From: "hdnts",
+					To:   "__bgda__",
+				}},
+			}},
+		}}
+	}
+	return media, nil
 }
 
 func parseInput(raw json.RawMessage) (string, error) {
