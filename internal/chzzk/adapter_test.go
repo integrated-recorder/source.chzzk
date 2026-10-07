@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,9 +22,13 @@ const syntheticChannel = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func TestDescriptorAndResolveMapHLSSource(t *testing.T) {
 	body := fixture(t, "live_detail.json")
+	var playbackRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/service/v2/channels/"+syntheticChannel+"/live-detail" {
 			t.Errorf("unexpected API path: %s", r.URL.Path)
+		}
+		if strings.HasSuffix(r.URL.Path, "/live-playback-json") {
+			playbackRequests.Add(1)
 		}
 		if r.Header.Get("Accept") != "application/json" || !strings.Contains(r.Header.Get("User-Agent"), "Firefox/") {
 			t.Errorf("expected JSON Accept and Firefox User-Agent")
@@ -55,6 +60,9 @@ func TestDescriptorAndResolveMapHLSSource(t *testing.T) {
 	assertNoHistoricalPolicy(t, media)
 	if media.RequestPolicy != nil {
 		t.Fatalf("normal live source must not receive time-machine transform: %#v", media.RequestPolicy)
+	}
+	if playbackRequests.Load() != 0 {
+		t.Fatalf("time-machine playback endpoint called while timeMachineActive is false")
 	}
 	if !media.RefreshPolicy.ExpiresAt.Equal(time.Unix(1893456000, 0).UTC()) || media.RefreshPolicy.RefreshBeforeSeconds != 300 || len(media.RefreshPolicy.OnHTTPStatus) != 2 || media.RefreshPolicy.OnHTTPStatus[0] != 401 || media.RefreshPolicy.OnHTTPStatus[1] != 403 {
 		t.Fatalf("unexpected refresh policy: %#v", media.RefreshPolicy)
@@ -208,15 +216,28 @@ func TestMetadataTitleAndKSTStartedAt(t *testing.T) {
 }
 
 func TestTimeMachinePlaybackPreferredAndNullFallsBack(t *testing.T) {
-	detail := strings.Replace(string(fixture(t, "live_detail.json")), `"timeMachineActive": false`, `"timeMachineActive": true`, 1)
+	detail := string(fixture(t, "live_detail_time_machine.json"))
 	t.Run("preferred playback", func(t *testing.T) {
 		playback := fixture(t, "live_playback.json")
+		var detailCalls, playbackCalls, unexpectedCalls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/live-playback-json") {
+			switch r.URL.Path {
+			case "/service/v2/channels/" + syntheticChannel + "/live-detail":
+				detailCalls.Add(1)
+				if r.Header.Get("Cookie") != "" {
+					t.Errorf("unexpected detail authentication cookie")
+				}
+				_, _ = w.Write([]byte(detail))
+			case "/service/v1/channels/" + syntheticChannel + "/live-playback-json":
+				playbackCalls.Add(1)
+				if r.Header.Get("Cookie") != "" {
+					t.Errorf("unexpected playback authentication cookie")
+				}
 				_, _ = w.Write(playback)
-				return
+			default:
+				unexpectedCalls.Add(1)
+				http.NotFound(w, r)
 			}
-			_, _ = w.Write([]byte(detail))
 		}))
 		defer server.Close()
 		a := newAdapter(server.URL, server.Client())
@@ -226,6 +247,9 @@ func TestTimeMachinePlaybackPreferredAndNullFallsBack(t *testing.T) {
 		}
 		if !strings.Contains(result.Media.ManifestURL, "playback.example.test") {
 			t.Fatalf("time-machine playback not selected: %s", result.Media.ManifestURL)
+		}
+		if result.Media.SessionRef != "987654321" || detailCalls.Load() != 1 || playbackCalls.Load() != 1 || unexpectedCalls.Load() != 0 {
+			t.Fatalf("unexpected time-machine resolution calls/session: detail=%d playback=%d other=%d media=%#v", detailCalls.Load(), playbackCalls.Load(), unexpectedCalls.Load(), result.Media)
 		}
 		assertTimeMachineMediaPolicy(t, result.Media)
 	})
@@ -295,6 +319,67 @@ func TestTimeMachinePlaybackPreferredAndNullFallsBack(t *testing.T) {
 			t.Fatalf("fallback source must not receive time-machine transform: %#v", result.Media.RequestPolicy)
 		}
 	})
+	t.Run("unsupported endpoint media falls back to detail", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/live-playback-json") {
+				_, _ = io.WriteString(w, `{"code":200,"content":{"playbackJson":"{\"media\":[{\"mediaId\":\"DASH\",\"protocol\":\"DASH\",\"path\":\"https://playback.example.test/live/manifest.mpd\"}]}"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, detail)
+		}))
+		defer server.Close()
+		a := newAdapter(server.URL, server.Client())
+		result, err := a.Resolve(context.Background(), resolveParams(`{"channel":"`+syntheticChannel+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(result.Media.ManifestURL, "manifest.example.test") {
+			t.Fatalf("live-detail fallback not selected: %s", result.Media.ManifestURL)
+		}
+		assertNoHistoricalPolicy(t, result.Media)
+		if result.Media.RequestPolicy != nil {
+			t.Fatalf("fallback source must not receive time-machine transform: %#v", result.Media.RequestPolicy)
+		}
+	})
+}
+
+func TestManifestAvailabilityDoesNotInferWindowFromPlaylistSize(t *testing.T) {
+	detail := fixture(t, "live_detail_time_machine.json")
+	playbackJSON := string(fixture(t, "live_playback.json"))
+	for _, segmentCount := range []int{15, 300, 1800} {
+		t.Run("segments-"+strconv.Itoa(segmentCount), func(t *testing.T) {
+			manifest := "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n" +
+				strings.Repeat("#EXTINF:2,\nsegment.m4v\n", segmentCount) + "#EXT-X-ENDLIST\n"
+			var manifestRequests atomic.Int32
+			var server *httptest.Server
+			server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/service/v2/channels/" + syntheticChannel + "/live-detail":
+					_, _ = w.Write(detail)
+				case "/service/v1/channels/" + syntheticChannel + "/live-playback-json":
+					playback := strings.Replace(playbackJSON,
+						"https://playback.example.test/live/timemachine.m3u8",
+						server.URL+"/live/historical.m3u8", 1)
+					_, _ = io.WriteString(w, playback)
+				case "/live/historical.m3u8":
+					manifestRequests.Add(1)
+					_, _ = io.WriteString(w, manifest)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			result, err := newAdapter(server.URL, server.Client()).Resolve(context.Background(), resolveParams(`{"channel":"`+syntheticChannel+`"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertTimeMachineMediaPolicy(t, result.Media)
+			if manifestRequests.Load() != 0 {
+				t.Fatalf("plugin fetched HLS playlist %d times; Core owns playlist observation", manifestRequests.Load())
+			}
+		})
+	}
 }
 
 func TestTimeMachineRefreshUpdatesSourceButKeepsBroadcastSession(t *testing.T) {
@@ -338,6 +423,49 @@ func TestTimeMachineRefreshUpdatesSourceButKeepsBroadcastSession(t *testing.T) {
 		t.Fatalf("refresh did not update expiry: %#v", refreshed.Media.RefreshPolicy)
 	}
 	assertTimeMachineMediaPolicy(t, refreshed.Media)
+}
+
+func TestTimeMachineRefreshCanDropHistoricalCapability(t *testing.T) {
+	timeMachineDetail := fixture(t, "live_detail_time_machine.json")
+	liveDetail := fixture(t, "live_detail.json")
+	playback := fixture(t, "live_playback.json")
+	var detailCalls, playbackCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/service/v2/channels/" + syntheticChannel + "/live-detail":
+			if detailCalls.Add(1) == 1 {
+				_, _ = w.Write(timeMachineDetail)
+			} else {
+				_, _ = w.Write(liveDetail)
+			}
+		case "/service/v1/channels/" + syntheticChannel + "/live-playback-json":
+			playbackCalls.Add(1)
+			_, _ = w.Write(playback)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	a := newAdapter(server.URL, server.Client())
+	resolved, err := a.Resolve(context.Background(), resolveParams(`{"channel":"`+syntheticChannel+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTimeMachineMediaPolicy(t, resolved.Media)
+
+	refreshed, err := a.Refresh(context.Background(), protocol.RefreshParams{Current: resolved.Media})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Media.SessionRef != resolved.Media.SessionRef || refreshed.Media.SessionRef != "987654321" {
+		t.Fatalf("refresh changed broadcast session: old=%q new=%q", resolved.Media.SessionRef, refreshed.Media.SessionRef)
+	}
+	if !strings.Contains(refreshed.Media.ManifestURL, "manifest.example.test") || refreshed.Media.HistoricalAvailability != nil || refreshed.Media.RequestPolicy != nil {
+		t.Fatalf("refresh did not drop unavailable historical source: %#v", refreshed.Media)
+	}
+	if detailCalls.Load() != 2 || playbackCalls.Load() != 1 {
+		t.Fatalf("unexpected refresh requests: detail=%d playback=%d", detailCalls.Load(), playbackCalls.Load())
+	}
 }
 
 func TestWatchBroadcastReplacementGetsNewSession(t *testing.T) {
@@ -436,20 +564,29 @@ func fixture(t *testing.T, name string) []byte {
 func assertNoHistoricalPolicy(t *testing.T, media protocol.MediaSource) {
 	t.Helper()
 	if media.HistoricalAvailability != nil {
-		t.Fatalf("CHZZK extent is unverified; historical availability must be absent: %#v", media.HistoricalAvailability)
+		t.Fatalf("historical availability must be absent without a usable time-machine source: %#v", media.HistoricalAvailability)
 	}
 }
 
 func assertTimeMachineMediaPolicy(t *testing.T, media protocol.MediaSource) {
 	t.Helper()
-	assertNoHistoricalPolicy(t, media)
+	availability := media.HistoricalAvailability
+	if availability == nil {
+		t.Fatal("time-machine source lacks manifest-driven historical availability")
+	}
+	if availability.Mode != protocol.HistoricalModeManifest || availability.HistoricalManifestURL != media.ManifestURL || availability.WindowSeconds != 0 || len(availability.SequenceRanges) != 0 || len(availability.TimeRanges) != 0 {
+		t.Fatalf("unexpected manifest-driven historical availability: %#v", availability)
+	}
+	if err := availability.Validate(); err != nil {
+		t.Fatalf("SDK rejected emitted historical availability: %v", err)
+	}
 	if media.RequestPolicy == nil || media.RequestPolicy.URLTransform == nil {
 		t.Fatalf("time-machine source lacks typed URL transform: %#v", media.RequestPolicy)
 	}
-	policy := media.RequestPolicy.URLTransform
-	if err := policy.Validate(); err != nil {
+	if err := media.RequestPolicy.URLTransform.Validate(); err != nil {
 		t.Fatalf("SDK rejected emitted URL transform: %v", err)
 	}
+	policy := media.RequestPolicy.URLTransform
 	if len(policy.AllowedOrigins) != 0 || len(policy.Rules) != 1 {
 		t.Fatalf("unexpected URL transform policy: %#v", policy)
 	}
@@ -470,6 +607,10 @@ func assertTimeMachineMediaPolicy(t *testing.T, media protocol.MediaSource) {
 	}
 	if err := json.Unmarshal(wire["request_policy"], &requestPolicy); err != nil || len(requestPolicy.URLTransform) == 0 {
 		t.Fatalf("typed URL transform missing from wire JSON: %s (%v)", encoded, err)
+	}
+	var historical protocol.HistoricalAvailability
+	if err := json.Unmarshal(wire["historical_availability"], &historical); err != nil || historical.Mode != protocol.HistoricalModeManifest || historical.HistoricalManifestURL != media.ManifestURL {
+		t.Fatalf("typed manifest availability missing from wire JSON: %s (%v)", encoded, err)
 	}
 }
 

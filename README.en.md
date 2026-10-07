@@ -6,7 +6,7 @@ A standalone Go Source Plugin that resolves anonymous public CHZZK live broadcas
 
 ## Role and responsibility boundary
 
-The plugin queries CHZZK APIs for the current broadcast and its HLS master manifest URL, then returns the broadcast identity and platform metadata. Core owns HLS master/playlist parsing, rendition selection, segment downloads and retries, recording lifecycle, archive, ordinal/gap/integrity handling, and VOD. The plugin does not save media segments or act as a proxy recorder, and Core does not need CHZZK-specific acquisition logic.
+The plugin queries CHZZK APIs for the current broadcast and its HLS master manifest URL, then returns the broadcast identity and platform metadata. Core owns HLS master/playlist parsing, rendition selection, segment downloads and retries, recording lifecycle, archive, ordinal/gap/integrity handling, historical acquisition/recovery, and VOD. The plugin does not save media segments or act as a proxy recorder, and Core does not need CHZZK-specific acquisition logic.
 
 ## Input and capabilities
 
@@ -26,17 +26,20 @@ The configuration schema is empty. Declared capabilities are `resolve`, `watch`,
 
 - `watch.check` and `resolve` query `live-detail`. A valid `content:null` or `status != OPEN` means offline. HTTP, network, and malformed-response failures are errors, never offline.
 - For a public live broadcast with `adult=true`, `watch.check` returns status and identity without requesting playback media. `resolve` and `refresh` return a safe error because anonymous playback is unsupported.
-- When `timeMachineActive` is true, the plugin requests the alternate playback source and prefers a valid result. It falls back to the default source on request failure, malformed response, or null. This flag selects a playback path; it does not prove a recoverable DVR extent.
+- When `timeMachineActive` is true, the plugin requests the alternate time-machine playback source. If the response contains a valid HLS source, the plugin uses its URL for both normal `manifest_url` and `historical_manifest_url`, then declares `historical_availability.mode=manifest`. Using the same URL for both purposes is intentional. Core observes historical coordinates advertised by that manifest.
+- If the time-machine playback API fails, returns malformed/null data, or has no valid HLS source, the plugin falls back to `live-detail` playback. It declares no historical capability or historical-only request transform in that case. The plugin does not infer past extent or entitlement from `timeMachineActive` alone.
 - Only an entry with both `mediaId == "HLS"` and `protocol == "HLS"` is supported. The original absolute HTTPS `path` is passed unchanged as `manifest_url`; the adapter does not fetch or parse the manifest.
 - `openDate` is parsed in Korea Standard Time (+09:00) and returned as watch `started_at`. An absent or invalid date is omitted. The broadcast `liveId` becomes `session_ref`.
 - `metadata` rechecks that the same `liveId` is still live and returns only the current title through the Protocol v1 metadata timeline. Category, category value, channel name, and the original open date remain in opaque `MediaSource.metadata`.
-- If the decoded `hdnts` query value contains `exp`, the plugin sets `refresh_policy.expires_at`. It recommends refresh 300 seconds before expiry and on HTTP 401/403. `refresh` verifies the same broadcast and fetches a replacement URL.
+- If the decoded `hdnts` query value contains `exp`, the plugin sets `refresh_policy.expires_at`. It recommends refresh 300 seconds before expiry and on HTTP 401/403. `refresh` verifies the same `liveId` and queries playback again to refresh the manifest URL, historical declaration, transform, and expiry. Refresh returns an error if the broadcast ended or changed; a later watch/resolve identifies offline state or a new `liveId` session.
 
 ## DVR/time-machine status
 
-The Streamlink reference copies the selected time-machine source's `hdnts` query value to `__bgda__` for `.m4v` media requests. The plugin declares this behavior with the Core SDK's typed media-scope URL transform. The scope cannot test the URL path, so the transform may apply to every media URL from the selected source. The plugin does not rewrite `.ts` suffixes.
+The plugin does not hardcode a window length, sequence range, or time range. It declares manifest-mode capability only when `timeMachineActive` is true and the time-machine playback API returns a valid HLS source. The current session's manifest contents determine the actual extent; if anonymous playback is denied, the plugin declares no historical capability. The plugin does not download the manifest or determine its extent; Core observes recoverable coordinates from its contents. Historical capability may disappear from a later resolve/refresh result if the playback source is no longer available.
 
-Existing captured responses/fixtures and the inspected reference do not establish a verified historical coverage boundary or window length. The plugin therefore declares no `historical_availability` or separate historical manifest. It does not infer an extent from `timeMachineActive`. Add that capability only after verifying DVR extent.
+The authenticated 30-minute rewind log in [Streamlink PR #6652](https://github.com/streamlink/streamlink/pull/6652) shows that a time-machine HLS playlist can advertise earlier sequences. It does not establish historical coverage or duration for anonymous sessions.
+
+The Streamlink reference copies the selected time-machine source's `hdnts` query value to `__bgda__` for `.m4v` media requests. The plugin declares this behavior with the Core SDK's typed media-scope URL transform. The scope cannot test the URL path, so the transform may apply to every media URL from the selected source. It does not apply to manifest, variant, init, or key requests. The plugin does not rewrite `.ts` suffixes.
 
 ## Authentication and supported scope
 
@@ -46,11 +49,11 @@ The first version targets public live broadcasts available without login. Login,
 
 The reference is Streamlink's [CHZZK plugin](https://github.com/streamlink/streamlink/blob/a8a66ecc83fc4665423c771e6d976bce4e4dcf65/src/streamlink/plugins/chzzk.py), pinned at `a8a66ecc83fc4665423c771e6d976bce4e4dcf65`. It copies `hdnts` to `.m4v` media URLs when `__bgda__` is absent. Core's URL transform is scoped by request class and has no path condition, so this plugin declares a bounded query copy for all media requests from the selected time-machine source. No evidence supports a `.ts` to `.m4v` rewrite.
 
-Bounded checks of two public live broadcasts found multiple HLS renditions with `.m4v` segments. For one broadcast, the same 1 KiB segment range returned HTTP 206 with and without `__bgda__`, with byte-identical content. These checks cover only current live requests. They do not verify historical DVR fetches or extent. Core fetches manifests and media bytes directly; the plugin is not a proxy or downloader.
+Bounded checks of two public live broadcasts found multiple HLS renditions with `.m4v` segments. For one broadcast, the same 1 KiB segment range returned HTTP 206 with and without `__bgda__`, with byte-identical content. These checks cover only current live requests. A real historical DVR fetch and Core automatic-recovery end-to-end test remain unverified. Core fetches manifests and media bytes directly; the plugin is not a proxy or downloader.
 
 ## Development and verification
 
-Requires Go 1.23 or later and Adapter SDK `v0.3.0`. Go caches can be kept under the ignored `.research/` workspace directory.
+Requires Go 1.23 or later and Adapter SDK `v0.4.0`. Go caches can be kept under the ignored `.research/` workspace directory.
 
 ```sh
 mkdir -p .research/gocache .research/gomodcache
@@ -71,4 +74,4 @@ For black-box conformance against the exact Core target ref:
 go run /path/to/core/cmd/adapter-conformance --binary "$PWD/.research/integrated-recorder-adapter-chzzk"
 ```
 
-A real recording end-to-end test was outside this implementation milestone. Unit tests use `.example.test` URLs and a dummy expiry only.
+Core's manifest-mode automatic recovery was tested with a synthetic media source, covering the scheduler, a sliding manifest, stored-byte/claim retention, and timeline ordinals. A recording/DVR smoke test connecting this plugin executable to a public CHZZK broadcast remains unverified because CHZZK API DNS was unavailable. Unit tests use `.example.test` URLs and synthetic tokens/expiry only.

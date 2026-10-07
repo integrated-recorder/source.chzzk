@@ -164,29 +164,31 @@ func (a *Adapter) Refresh(ctx context.Context, p protocol.RefreshParams) (protoc
 }
 
 func (a *Adapter) resolveMedia(ctx context.Context, channelID string, detail *liveDetail) (protocol.MediaSource, error) {
+	var manifestURL string
 	var playback *playbackDocument
 	usedTimeMachinePlayback := false
 	if detail.TimeMachineActive {
-		// The dedicated time-machine endpoint is optional. Streamlink falls back
-		// to live-detail playback when this lookup fails or returns no document.
+		// Keep live-detail playback when the optional time-machine source is unusable.
 		if timeMachine, err := a.api.livePlayback(ctx, channelID); err == nil && timeMachine != nil {
-			playback = timeMachine
-			usedTimeMachinePlayback = true
+			if selected, err := selectHLS(timeMachine); err == nil {
+				manifestURL = selected
+				usedTimeMachinePlayback = true
+			}
 		}
 	}
-	if playback == nil {
+	if manifestURL == "" {
 		var err error
 		playback, err = parsePlayback(detail.LivePlaybackJSON)
 		if err != nil {
 			return protocol.MediaSource{}, err
 		}
-	}
-	if playback == nil {
-		return protocol.MediaSource{}, errPlaybackUnavailable()
-	}
-	manifestURL, err := selectHLS(playback)
-	if err != nil {
-		return protocol.MediaSource{}, err
+		if playback == nil {
+			return protocol.MediaSource{}, errPlaybackUnavailable()
+		}
+		manifestURL, err = selectHLS(playback)
+		if err != nil {
+			return protocol.MediaSource{}, err
+		}
 	}
 	refresh, err := json.Marshal(refreshReference{ChannelID: channelID, LiveID: detail.LiveID})
 	if err != nil {
@@ -211,6 +213,12 @@ func (a *Adapter) resolveMedia(ctx context.Context, channelID string, detail *li
 		RefreshPolicy: makeRefreshPolicy(manifestURL),
 	}
 	if usedTimeMachinePlayback {
+		// This endpoint supplies CHZZK's rewind HLS playlist. Core observes its
+		// current coordinates; the plugin does not infer a fixed DVR duration.
+		media.HistoricalAvailability = &protocol.HistoricalAvailability{
+			Mode:                  protocol.HistoricalModeManifest,
+			HistoricalManifestURL: manifestURL,
+		}
 		// Streamlink copies hdnts to __bgda__ for media requests from this
 		// playback source. Core applies this bounded transform to media scope.
 		media.RequestPolicy = &protocol.RequestPolicy{URLTransform: &protocol.URLTransformPolicy{
