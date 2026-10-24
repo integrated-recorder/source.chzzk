@@ -75,3 +75,7 @@ go run /path/to/core/cmd/adapter-conformance --binary "$PWD/.research/integrated
 ```
 
 Core's manifest-mode automatic recovery was tested with a synthetic media source, covering the scheduler, a sliding manifest, stored-byte/claim retention, and timeline ordinals. A recording/DVR smoke test connecting this plugin executable to a public CHZZK broadcast remains unverified because CHZZK API DNS was unavailable. Unit tests use `.example.test` URLs and synthetic tokens/expiry only.
+
+## License
+
+This project is distributed under the GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE).

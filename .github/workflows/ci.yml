@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify module files
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+      - name: Test
+        run: go test -timeout=10m ./...
+      - name: Race test
+        run: go test -race -count=1 -timeout=15m ./...
+      - name: Vet and build
+        run: |
+          go vet ./...
+          go build ./...
+      - name: Check SDK-only dependency graph
+        run: |
+          ! go list -m all | grep -F 'github.com/integrated-recorder/core'
+          ! go list -deps ./... | grep -F 'github.com/integrated-recorder/core/'
+      - name: Build adapter and Core conformance tool
+        run: |
+          go build -trimpath -o /tmp/integrated-recorder-adapter-chzzk ./cmd/integrated-recorder-adapter-chzzk
+          git clone --filter=blob:none https://github.com/integrated-recorder/core.git /tmp/integrated-recorder-core
+          git -C /tmp/integrated-recorder-core checkout --detach d4a14d4fab908a0cb415dacd47e7f0d9bc63be8d
+          cd /tmp/integrated-recorder-core
+          go build -o /tmp/adapter-conformance ./cmd/adapter-conformance
+          /tmp/adapter-conformance --binary /tmp/integrated-recorder-adapter-chzzk --json

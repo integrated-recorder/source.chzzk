@@ -75,3 +75,7 @@ go run /path/to/core/cmd/adapter-conformance --binary "$PWD/.research/integrated
 ```
 
 Core의 manifest-mode 자동 recovery는 synthetic media source로 scheduler, sliding manifest, 저장 bytes/claim 보존, timeline ordinal을 검증했습니다. 실제 공개 CHZZK 방송과 이 plugin executable을 연결한 recording/DVR end-to-end smoke는 네트워크에서 CHZZK API DNS를 확인할 수 없어 미검증입니다. 단위 테스트는 `.example.test` 주소와 synthetic token/expiry만 사용합니다.
+
+## 라이선스
+
+이 프로젝트는 GNU Affero General Public License v3.0 (AGPL-3.0)에 따라 배포됩니다. 자세한 내용은 [LICENSE](LICENSE)를 참조하세요.
