@@ -1,6 +1,8 @@
 # Integrated Recorder CHZZK Source Plugin
 
-**Status: Development / Experimental**
+**Status: Experimental** · [Official releases](https://github.com/integrated-recorder/source.chzzk/releases)
+
+Release tags build Linux amd64 and arm64 executables with the tag's version in the adapter descriptor. Local builds report `0.1.0-dev`.
 
 A standalone Go Source Plugin that resolves anonymous public CHZZK live broadcasts to an Integrated Recorder Adapter Protocol v1 `hls` MediaSource. It provides live discovery, status checks, playback source resolution, title metadata refresh, and source refresh.
 

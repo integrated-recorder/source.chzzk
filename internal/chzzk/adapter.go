@@ -13,10 +13,10 @@ import (
 	"github.com/integrated-recorder/adapter-sdk-go/protocol"
 )
 
-const (
-	adapterVersion = "0.1.0"
-	channelIDField = "channel"
-)
+const channelIDField = "channel"
+
+// version is set from the release tag by the release workflow.
+var version = "0.1.0-dev"
 
 var channelIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 
@@ -45,7 +45,7 @@ func (*Adapter) Descriptor() protocol.Descriptor {
 	return protocol.Descriptor{
 		ID:              "chzzk",
 		Name:            "CHZZK",
-		Version:         adapterVersion,
+		Version:         version,
 		ProtocolVersion: protocol.Version,
 		Capabilities: []string{
 			protocol.CapabilityResolve,

@@ -43,7 +43,7 @@ jobs:
           ! go list -deps ./... | grep -F 'github.com/integrated-recorder/core/'
       - name: Build adapter and Core conformance tool
         run: |
-          go build -trimpath -o /tmp/integrated-recorder-adapter-chzzk ./cmd/integrated-recorder-adapter-chzzk
+          go build -trimpath -ldflags='-X github.com/integrated-recorder/source.chzzk/internal/chzzk.version=0.1.0' -o /tmp/integrated-recorder-adapter-chzzk ./cmd/integrated-recorder-adapter-chzzk
           git clone --filter=blob:none https://github.com/integrated-recorder/core.git /tmp/integrated-recorder-core
           git -C /tmp/integrated-recorder-core checkout --detach d4a14d4fab908a0cb415dacd47e7f0d9bc63be8d
           cd /tmp/integrated-recorder-core
