@@ -16,18 +16,19 @@ import (
 const channelIDField = "channel"
 
 // version is set from the release tag by the release workflow.
-var version = "0.1.0-dev"
+var version = "0.1.1-dev"
 
 var channelIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 
-// Adapter resolves anonymous public CHZZK live streams to their HLS master.
+// Adapter resolves authorized CHZZK live streams to their HLS master.
 type Adapter struct {
-	api *apiClient
+	api    *apiClient
+	recent recentSession
 }
 
 // NewAdapter creates an adapter connected to the public CHZZK API.
 func NewAdapter() *Adapter {
-	return newAdapter("https://api.chzzk.naver.com", &http.Client{Timeout: 15 * time.Second})
+	return newAdapter(apiOrigin, &http.Client{Timeout: 15 * time.Second})
 }
 
 func newAdapter(apiBase string, client *http.Client) *Adapter {
@@ -35,6 +36,8 @@ func newAdapter(apiBase string, client *http.Client) *Adapter {
 		client = &http.Client{}
 	}
 	copy := *client
+	copy.Jar = nil
+	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if copy.Timeout <= 0 {
 		copy.Timeout = 15 * time.Second
 	}
@@ -61,8 +64,11 @@ func (*Adapter) Descriptor() protocol.Descriptor {
 			Required:    true,
 			Constraints: &protocol.Constraints{Pattern: `^(?:[0-9A-Fa-f]{32}|https?://chzzk\.naver\.com/live/[0-9A-Fa-f]{32}/?)$`},
 		}}},
-		ConfigurationSchema: protocol.Schema{Fields: []protocol.Field{}},
-		MediaTypes:          []string{"hls"},
+		ConfigurationSchema: protocol.Schema{Fields: []protocol.Field{
+			{Key: "NID_AUT", Control: "secret", Label: "NID_AUT", Description: "Optional Naver session for all users of this installation. Use HTTPS."},
+			{Key: "NID_SES", Control: "secret", Label: "NID_SES", Description: "Set or clear both values together. Login required = sign in, configuration required = renew session, interaction required = verify age on Naver."},
+		}},
+		MediaTypes: []string{"hls"},
 	}
 }
 
@@ -71,17 +77,21 @@ func (a *Adapter) Resolve(ctx context.Context, p protocol.ResolveParams) (protoc
 	if err != nil {
 		return protocol.ResolveResult{}, err
 	}
-	detail, err := a.api.liveDetail(ctx, channelID)
+	client, err := a.client(p.Secrets, false)
+	if err != nil {
+		return protocol.ResolveResult{}, err
+	}
+	detail, err := client.liveDetail(ctx, channelID)
 	if err != nil {
 		return protocol.ResolveResult{}, err
 	}
 	if !isOpen(detail) {
 		return protocol.ResolveResult{}, errNotLive()
 	}
-	if detail.Adult {
-		return protocol.ResolveResult{}, errAdult()
+	if err := client.authorize(ctx, detail); err != nil {
+		return protocol.ResolveResult{}, err
 	}
-	media, err := a.resolveMedia(ctx, channelID, detail)
+	media, err := client.resolveMedia(ctx, channelID, detail)
 	if err != nil {
 		return protocol.ResolveResult{}, err
 	}
@@ -93,7 +103,11 @@ func (a *Adapter) WatchCheck(ctx context.Context, p protocol.WatchCheckParams) (
 	if err != nil {
 		return protocol.WatchCheckResult{}, err
 	}
-	detail, err := a.api.liveDetail(ctx, channelID)
+	client, err := a.client(p.Secrets, false)
+	if err != nil {
+		return protocol.WatchCheckResult{}, err
+	}
+	detail, err := client.liveDetail(ctx, channelID)
 	if err != nil {
 		return protocol.WatchCheckResult{}, err
 	}
@@ -105,10 +119,10 @@ func (a *Adapter) WatchCheck(ctx context.Context, p protocol.WatchCheckParams) (
 		result.Title = *detail.Title
 	}
 	result.StartedAt = parseOpenDate(detail.OpenDate)
-	if detail.Adult {
-		return result, nil
+	if err := client.authorize(ctx, detail); err != nil {
+		return protocol.WatchCheckResult{}, err
 	}
-	media, err := a.resolveMedia(ctx, channelID, detail)
+	media, err := client.resolveMedia(ctx, channelID, detail)
 	if err != nil {
 		return protocol.WatchCheckResult{}, err
 	}
@@ -121,7 +135,11 @@ func (a *Adapter) Metadata(ctx context.Context, p protocol.MetadataParams) (prot
 	if err != nil {
 		return protocol.MetadataResult{}, err
 	}
-	detail, err := a.api.liveDetail(ctx, channelID)
+	client, err := a.client(p.Secrets, false)
+	if err != nil {
+		return protocol.MetadataResult{}, err
+	}
+	detail, err := client.liveDetail(ctx, channelID)
 	if err != nil {
 		return protocol.MetadataResult{}, err
 	}
@@ -130,6 +148,9 @@ func (a *Adapter) Metadata(ctx context.Context, p protocol.MetadataParams) (prot
 	}
 	if detail.LiveID != liveID {
 		return protocol.MetadataResult{}, errBroadcastChanged()
+	}
+	if err := client.authorize(ctx, detail); err != nil {
+		return protocol.MetadataResult{}, err
 	}
 	metadata := protocol.StreamMetadata{}
 	if detail.Title != nil {
@@ -143,7 +164,11 @@ func (a *Adapter) Refresh(ctx context.Context, p protocol.RefreshParams) (protoc
 	if err != nil {
 		return protocol.RefreshResult{}, err
 	}
-	detail, err := a.api.liveDetail(ctx, channelID)
+	client, err := a.client(nil, true)
+	if err != nil {
+		return protocol.RefreshResult{}, err
+	}
+	detail, err := client.liveDetail(ctx, channelID)
 	if err != nil {
 		return protocol.RefreshResult{}, err
 	}
@@ -153,23 +178,23 @@ func (a *Adapter) Refresh(ctx context.Context, p protocol.RefreshParams) (protoc
 	if detail.LiveID != liveID {
 		return protocol.RefreshResult{}, errBroadcastChanged()
 	}
-	if detail.Adult {
-		return protocol.RefreshResult{}, errAdult()
+	if err := client.authorize(ctx, detail); err != nil {
+		return protocol.RefreshResult{}, err
 	}
-	media, err := a.resolveMedia(ctx, channelID, detail)
+	media, err := client.resolveMedia(ctx, channelID, detail)
 	if err != nil {
 		return protocol.RefreshResult{}, err
 	}
 	return protocol.RefreshResult{Media: media}, nil
 }
 
-func (a *Adapter) resolveMedia(ctx context.Context, channelID string, detail *liveDetail) (protocol.MediaSource, error) {
+func (a *apiClient) resolveMedia(ctx context.Context, channelID string, detail *liveDetail) (protocol.MediaSource, error) {
 	var manifestURL string
 	var playback *playbackDocument
 	usedTimeMachinePlayback := false
 	if detail.TimeMachineActive {
 		// Keep live-detail playback when the optional time-machine source is unusable.
-		if timeMachine, err := a.api.livePlayback(ctx, channelID); err == nil && timeMachine != nil {
+		if timeMachine, err := a.livePlayback(ctx, channelID); err == nil && timeMachine != nil {
 			if selected, err := selectHLS(timeMachine); err == nil {
 				manifestURL = selected
 				usedTimeMachinePlayback = true
@@ -301,9 +326,6 @@ func errInvalidMedia() error {
 	return adapter.Error("invalid_media", "current CHZZK media reference is invalid")
 }
 func errNotLive() error { return adapter.Error("not_live", "CHZZK channel is not live") }
-func errAdult() error {
-	return adapter.Error("adult_restricted", "adult-only broadcasts are not supported anonymously")
-}
 func errBroadcastChanged() error {
 	return adapter.Error("broadcast_changed", "CHZZK broadcast changed")
 }

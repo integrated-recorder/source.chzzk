@@ -2,9 +2,9 @@
 
 **Status: Experimental** · [Official releases](https://github.com/integrated-recorder/source.chzzk/releases)
 
-Release tags build Linux amd64 and arm64 executables with the tag's version in the adapter descriptor. Local builds report `0.1.0-dev`.
+Release tags build Linux amd64 and arm64 executables with the tag's version in the adapter descriptor. Local builds report `0.1.1-dev`.
 
-A standalone Go Source Plugin that resolves anonymous public CHZZK live broadcasts to an Integrated Recorder Adapter Protocol v1 `hls` MediaSource. It provides live discovery, status checks, playback source resolution, title metadata refresh, and source refresh.
+A standalone Go Source Plugin that resolves public and authorized CHZZK live broadcasts to an Integrated Recorder Adapter Protocol v1 `hls` MediaSource. It provides live discovery, status checks, playback source resolution, title metadata refresh, and source refresh.
 
 ## Role and responsibility boundary
 
@@ -22,12 +22,12 @@ The only input field is `channel`. It accepts a 32-character hexadecimal CHZZK c
 {"channel":"https://chzzk.naver.com/live/YOUR_32_HEX_CHANNEL_ID"}
 ```
 
-The configuration schema is empty. Declared capabilities are `resolve`, `watch`, `metadata`, and `refresh`. A broadcast session is identified by CHZZK's broadcast-specific `liveId`, not by the channel ID.
+Optional secret settings are `NID_AUT` and `NID_SES`. Declared capabilities are `resolve`, `watch`, `metadata`, and `refresh`. A broadcast session is identified by CHZZK's broadcast-specific `liveId`, not by the channel ID.
 
 ## CHZZK flow
 
 - `watch.check` and `resolve` query `live-detail`. A valid `content:null` or `status != OPEN` means offline. HTTP, network, and malformed-response failures are errors, never offline.
-- For a public live broadcast with `adult=true`, `watch.check` returns status and identity without requesting playback media. `resolve` and `refresh` return a safe error because anonymous playback is unsupported.
+- Adult streams require an authenticated live-detail response with userAdultStatus=ADULT and available playback.
 - When `timeMachineActive` is true, the plugin requests the alternate time-machine playback source. If the response contains a valid HLS source, the plugin uses its URL for both normal `manifest_url` and `historical_manifest_url`, then declares `historical_availability.mode=manifest`. Using the same URL for both purposes is intentional. Core observes historical coordinates advertised by that manifest.
 - If the time-machine playback API fails, returns malformed/null data, or has no valid HLS source, the plugin falls back to `live-detail` playback. It declares no historical capability or historical-only request transform in that case. The plugin does not infer past extent or entitlement from `timeMachineActive` alone.
 - Only an entry with both `mediaId == "HLS"` and `protocol == "HLS"` is supported. The original absolute HTTPS `path` is passed unchanged as `manifest_url`; the adapter does not fetch or parse the manifest.
@@ -45,7 +45,9 @@ The Streamlink reference copies the selected time-machine source's `hdnts` query
 
 ## Authentication and supported scope
 
-The first version targets public live broadcasts available without login. Login, adult verification, Naver credentials, private broadcasts, and restricted broadcasts are out of scope. API requests use JSON Accept and Streamlink's default Firefox User-Agent; no cookie or Referer is sent. No media headers are returned for the HLS CDN. VOD, replays, and clips are not supported.
+Use only your own authorized session. In CHZZK settings on a trusted HTTPS installation, enter the two secret values separately and save together. Leave both blank for anonymous public streams. This is an installation-wide account shared by recording and watch users. Avoid shared or untrusted installations. Only Naver API requests receive cookies. Redirects are blocked. No credentials are added to CDN requests.
+
+Core 0.2.1 may display generic errors. Authentication required means sign in, configuration required means replace both missing, invalid or expired values, interaction required means complete age verification on Naver. Offline means the broadcast ended or is not live. Resume paused watches after correction. Clear both settings to disconnect. Protocol v1 refresh reuses the most recent configuration in plugin memory for up to two minutes after each delivery. After process restart refresh may require a new metadata poll. Revoke the session at Naver for immediate invalidation.
 
 ## Streamlink reference and HLS behavior
 

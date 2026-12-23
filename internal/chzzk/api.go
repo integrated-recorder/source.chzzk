@@ -27,6 +27,7 @@ var (
 )
 
 type apiClient struct {
+	session    session
 	baseURL    string
 	httpClient *http.Client
 }
@@ -38,6 +39,7 @@ type liveDetail struct {
 	Category          *string
 	CategoryValue     *string
 	Adult             bool
+	UserAdultStatus   string
 	ChannelName       string
 	TimeMachineActive bool
 	OpenDate          *string
@@ -98,11 +100,21 @@ func (c *apiClient) getContent(ctx context.Context, endpoint string) (json.RawMe
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", firefoxUserAgent)
+	if c.session != (session{}) {
+		if (req.URL.Scheme != "https" || req.URL.Host != "api.chzzk.naver.com" || req.URL.User != nil) && endpoint != statusURL {
+			return nil, errUpstream()
+		}
+		req.AddCookie(&http.Cookie{Name: "NID_AUT", Value: c.session.aut})
+		req.AddCookie(&http.Cookie{Name: "NID_SES", Value: c.session.ses})
+	}
 	response, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, errUpstream()
 	}
 	defer response.Body.Close()
+	if response.StatusCode == 401 && c.session != (session{}) {
+		return nil, expired()
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, errUpstream()
 	}
@@ -114,11 +126,20 @@ func (c *apiClient) getContent(ctx context.Context, endpoint string) (json.RawMe
 		Code    *int            `json:"code"`
 		Content json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal(body, &envelope) != nil || envelope.Code == nil || len(envelope.Content) == 0 {
+	if c.session != (session{}) && (bytes.Contains(body, []byte(c.session.aut)) || bytes.Contains(body, []byte(c.session.ses))) {
 		return nil, errMalformedResponse()
+	}
+	if json.Unmarshal(body, &envelope) != nil || envelope.Code == nil {
+		return nil, errMalformedResponse()
+	}
+	if *envelope.Code == 401 && c.session != (session{}) {
+		return nil, expired()
 	}
 	if *envelope.Code != http.StatusOK {
 		return nil, errUpstream()
+	}
+	if len(envelope.Content) == 0 {
+		return nil, errMalformedResponse()
 	}
 	if bytes.Equal(bytes.TrimSpace(envelope.Content), []byte("null")) {
 		return nil, nil
@@ -171,7 +192,7 @@ func parseLiveDetail(raw json.RawMessage) (*liveDetail, error) {
 		return nil, errMalformedResponse()
 	}
 	var adult bool
-	if json.Unmarshal(adultRaw, &adult) != nil {
+	if bytes.Equal(bytes.TrimSpace(adultRaw), []byte("null")) || json.Unmarshal(adultRaw, &adult) != nil {
 		return nil, errMalformedResponse()
 	}
 	var channelFields map[string]json.RawMessage
@@ -205,6 +226,7 @@ func parseLiveDetail(raw json.RawMessage) (*liveDetail, error) {
 		TimeMachineActive: timeMachine,
 		LivePlaybackJSON:  playbackRaw,
 	}
+	_ = json.Unmarshal(fields["userAdultStatus"], &detail.UserAdultStatus)
 	if openDateRaw, exists := fields["openDate"]; exists {
 		var openDate string
 		if json.Unmarshal(openDateRaw, &openDate) == nil && openDate != "" {

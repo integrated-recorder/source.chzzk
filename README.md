@@ -2,9 +2,9 @@
 
 **상태: Experimental** · [공식 릴리스](https://github.com/integrated-recorder/source.chzzk/releases)
 
-릴리스 태그에서 Linux amd64 및 arm64 실행 파일을 빌드하며, 어댑터 descriptor에 태그 버전을 기록합니다. 로컬 빌드 버전은 `0.1.0-dev`입니다.
+릴리스 태그에서 Linux amd64 및 arm64 실행 파일을 빌드하며, 어댑터 descriptor에 태그 버전을 기록합니다. 로컬 빌드 버전은 `0.1.1-dev`입니다.
 
-CHZZK의 익명 공개 라이브 방송을 Integrated Recorder Adapter Protocol v1 `hls` MediaSource로 해석하는 독립 Go Source Plugin입니다. 방송 탐색, 상태 확인, 재생 주소 확인, 제목 메타데이터 갱신, 주소 refresh를 제공합니다.
+CHZZK의 공개 및 시청 권한이 확인된 라이브 방송을 Integrated Recorder Adapter Protocol v1 `hls` MediaSource로 해석하는 독립 Go Source Plugin입니다. 방송 탐색, 상태 확인, 재생 주소 확인, 제목 메타데이터 갱신, 주소 refresh를 제공합니다.
 
 ## 역할과 책임 경계
 
@@ -22,12 +22,12 @@ CHZZK의 익명 공개 라이브 방송을 Integrated Recorder Adapter Protocol 
 {"channel":"https://chzzk.naver.com/live/YOUR_32_HEX_CHANNEL_ID"}
 ```
 
-설정 스키마는 비어 있습니다. 선언한 capability는 `resolve`, `watch`, `metadata`, `refresh`입니다. 방송 session은 channel ID가 아니라 CHZZK의 방송별 `liveId`로 식별합니다.
+선택적 비밀 설정은 `NID_AUT`, `NID_SES`입니다. 선언한 capability는 `resolve`, `watch`, `metadata`, `refresh`입니다. 방송 session은 channel ID가 아니라 CHZZK의 방송별 `liveId`로 식별합니다.
 
 ## CHZZK 처리 흐름
 
 - `watch.check`와 `resolve`는 `live-detail`을 조회합니다. 유효한 `content:null` 또는 `status != OPEN`은 오프라인이며, HTTP/네트워크/형식 오류는 오프라인으로 취급하지 않습니다.
-- 공개 라이브에서 `adult`가 참이면 `watch.check`는 방송 상태와 식별자만 반환합니다. 재생 주소를 요청하지 않습니다. `resolve`와 `refresh`는 익명 접근을 지원하지 않는 안전한 오류를 반환합니다.
+- 성인 방송은 인증된 live-detail 응답이 userAdultStatus=ADULT이고 재생 정보가 제공될 때만 허용합니다.
 - `timeMachineActive`가 참이면 별도 time-machine playback source를 조회합니다. 응답에 유효한 HLS source가 있으면 해당 URL을 normal `manifest_url`과 `historical_manifest_url` 양쪽에 사용하고 `historical_availability.mode=manifest`를 선언합니다. 같은 URL을 두 용도로 쓰는 것은 의도된 동작입니다. Core는 이 manifest가 실제로 광고하는 historical coordinates를 관측합니다.
 - time-machine playback API가 실패하거나 응답이 malformed/null이거나 유효한 HLS source가 없으면 `live-detail` playback으로 fallback합니다. 이 경우 historical capability와 historical-only request transform을 선언하지 않습니다. `timeMachineActive` flag만으로 과거 범위나 entitlement를 추론하지 않습니다.
 - `mediaId == "HLS"`이고 `protocol == "HLS"`인 항목만 지원합니다. 원래의 절대 HTTPS `path`를 변경 없이 `manifest_url`로 전달하며 adapter는 manifest를 직접 가져오거나 분석하지 않습니다.
@@ -45,7 +45,9 @@ Plugin은 window 길이, sequence range, time range를 하드코딩하지 않습
 
 ## 인증 및 지원 범위
 
-첫 버전은 로그인 없이 볼 수 있는 공개 live만 대상으로 합니다. 로그인, 성인 인증, Naver 자격 증명, 비공개/제한 방송은 지원하지 않습니다. API 요청에는 JSON Accept와 Streamlink 기본 Firefox User-Agent를 사용하며 cookie나 Referer는 보내지 않습니다. HLS CDN에는 별도 media header를 전달하지 않습니다. 다시보기/VOD/clip은 지원하지 않습니다.
+본인이 시청 및 녹화할 권한이 있는 방송에만 사용하세요. 신뢰할 수 있는 HTTPS 환경의 CHZZK 설정에서 본인 세션의 두 값을 각각 입력하고 함께 저장하세요. 익명 공개 방송은 두 칸을 비워 둡니다. 녹화와 감시 사용자가 공유하는 설치 단위 계정이므로 신뢰할 수 없는 사용자와 공유하는 설치에는 등록하지 마세요. 쿠키는 네이버 API에만 전달하고 리다이렉트를 차단하며 CDN 요청에는 추가하지 않습니다.
+
+Core 0.2.1은 일부 실패를 일반 오류로 표시합니다. 인증 필요는 로그인, 설정 필요는 누락·유효하지 않거나 만료된 두 값 교체, 추가 입력 필요는 네이버에서 성인 확인, 오프라인은 방송 종료 또는 미방송을 뜻합니다. 조치 후 중단된 감시를 재개하세요. 연결 해제 시 두 값을 모두 삭제합니다. Protocol v1 주소 갱신에는 직전 설정 전달 후 최대 2분 동안 플러그인 메모리의 값을 사용합니다. 프로세스 재시작 후 첫 메타데이터 조회 전에는 갱신이 실패할 수 있습니다. 즉시 폐기하려면 네이버에서도 세션을 종료하세요.
 
 ## Streamlink 참고와 HLS 동작
 

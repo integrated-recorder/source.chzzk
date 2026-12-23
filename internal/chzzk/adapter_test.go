@@ -541,15 +541,13 @@ func TestAdultBroadcastDoesNotRequestPlayback(t *testing.T) {
 	}))
 	defer server.Close()
 	a := newAdapter(server.URL, server.Client())
-	result, err := a.WatchCheck(context.Background(), watchParams(`{"channel":"`+syntheticChannel+`"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.State != "live" || result.Media != nil || requests.Load() != 1 {
-		t.Fatalf("adult watch must not fetch playback: result=%#v requests=%d", result, requests.Load())
-	}
+	_, err := a.WatchCheck(context.Background(), watchParams(`{"channel":"`+syntheticChannel+`"}`))
+	assertErrorCode(t, err, "authentication_required")
 	_, err = a.Resolve(context.Background(), resolveParams(`{"channel":"`+syntheticChannel+`"}`))
-	assertErrorCode(t, err, "adult_restricted")
+	assertErrorCode(t, err, "authentication_required")
+	if requests.Load() != 2 {
+		t.Fatal("unexpected playback call")
+	}
 }
 
 func fixture(t *testing.T, name string) []byte {
