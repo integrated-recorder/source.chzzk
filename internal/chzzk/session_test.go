@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/integrated-recorder/adapter-sdk-go/protocol"
 )
@@ -65,6 +66,11 @@ func TestSession(t *testing.T) {
 			if e != nil || we != nil || w.Media == nil || w.Media.ManifestURL == "" || w.Media.ManifestURL != r.Media.ManifestURL || playback != 2 {
 				t.Fatal("authorized playback failed")
 			}
+			var resolvedMetadata map[string]json.RawMessage
+			var public map[string]any
+			if json.Unmarshal(r.Media.Metadata, &resolvedMetadata) != nil || json.Unmarshal(resolvedMetadata[publicMetadataKey], &public) != nil || public["access"] != "age_restricted" {
+				t.Fatalf("adult success did not expose broadcast-only access: %#v", resolvedMetadata)
+			}
 			m, err := a.Metadata(ctx, protocol.MetadataParams{Current: r.Media, Secrets: secrets})
 			if err != nil {
 				t.Fatal(err)
@@ -112,5 +118,43 @@ func TestSecretBoundary(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatal("unexpected request count")
+	}
+}
+
+func TestExpiredSessionStatusIsActionable(t *testing.T) {
+	for name, response := range map[string]*http.Response{
+		"http 401": {StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{}`))},
+		"API 401":  {StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code":401,"content":null}`))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return response, nil })}
+			a := newAdapter(apiOrigin, client)
+			configured, err := a.client(map[string]string{"NID_AUT": "fixture-only-aut", "NID_SES": "fixture-only-ses"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = configured.getContent(context.Background(), apiOrigin+"/service/v2/channels/"+syntheticChannel+"/live-detail")
+			assertErrorCode(t, err, "configuration_required")
+		})
+	}
+}
+
+func TestRecentSessionExpiresAndCanBeReauthenticated(t *testing.T) {
+	previousTTL := recentSessionTTL
+	recentSessionTTL = 20 * time.Millisecond
+	defer func() { recentSessionTTL = previousTTL }()
+	a := newAdapter(apiOrigin, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code":200,"content":null}`))}, nil
+	})})
+	if _, err := a.client(map[string]string{"NID_AUT": "fixture-only-aut", "NID_SES": "fixture-only-ses"}, false); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if c, err := a.client(nil, true); err != nil || c.session != (session{}) {
+		t.Fatalf("expired in-memory session was retained: %#v, %v", c, err)
+	}
+	reauthenticated, err := a.client(map[string]string{"NID_AUT": "fixture-renewed-aut", "NID_SES": "fixture-renewed-ses"}, false)
+	if err != nil || reauthenticated.session != (session{aut: "fixture-renewed-aut", ses: "fixture-renewed-ses"}) {
+		t.Fatalf("renewed session was not accepted: %#v, %v", reauthenticated, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -42,7 +43,7 @@ func TestDescriptorAndResolveMapHLSSource(t *testing.T) {
 		t.Fatalf("descriptor validation failed: %v", err)
 	}
 	d := a.Descriptor()
-	if d.ID != "chzzk" || len(d.Capabilities) != 4 || d.ConfigurationSchema.Fields == nil {
+	if d.ID != "chzzk" || len(d.Capabilities) != 5 || d.ConfigurationSchema.Fields == nil || len(d.ResourceTypes) != 1 || d.ResourceTypes[0].Type != channelResourceType {
 		t.Fatalf("unexpected descriptor: %#v", d)
 	}
 
@@ -77,6 +78,37 @@ func TestDescriptorAndResolveMapHLSSource(t *testing.T) {
 	}
 	if metadata["channel_name"] != "Synthetic channel" || metadata["title"] != "Synthetic live title" || metadata["live_category"] != "Synthetic category" || metadata["live_category_value"] != "SYNTHETIC" || metadata["open_date"] != "2024-01-02 03:04:05" {
 		t.Fatalf("unexpected source metadata: %#v", metadata)
+	}
+	public, ok := metadata[publicMetadataKey].(map[string]any)
+	if !ok || public["channel_id"] != syntheticChannel || public["channel_name"] != "Synthetic channel" || public["title"] != "Synthetic live title" || public["category"] != "Synthetic category" || public["started_at"] != "2024-01-02T03:04:05+09:00" || public["access"] != "public" {
+		t.Fatalf("unexpected public metadata projection: %#v", metadata[publicMetadataKey])
+	}
+}
+
+func TestPublicMetadataOmitsMissingOptionalValuesAndUsesNamespace(t *testing.T) {
+	body := fixtureWithDetail(t, func(content map[string]any) {
+		content["liveTitle"] = nil
+		content["liveCategory"] = nil
+		delete(content, "openDate")
+	})
+	a := adapterForBody(t, body)
+	result, err := a.Resolve(context.Background(), resolveParams(`{"channel":"`+syntheticChannel+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata map[string]json.RawMessage
+	if err := json.Unmarshal(result.Media.Metadata, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	var public map[string]json.RawMessage
+	if err := json.Unmarshal(metadata[publicMetadataKey], &public); err != nil {
+		t.Fatal(err)
+	}
+	if len(public) != 3 || string(public["channel_id"]) != `"`+syntheticChannel+`"` || string(public["channel_name"]) != `"Synthetic channel"` || string(public["access"]) != `"public"` {
+		t.Fatalf("optional nil values were not omitted: %s", metadata[publicMetadataKey])
+	}
+	if _, ok := metadata["title"]; ok {
+		t.Fatal("top-level source metadata must not be treated as the public opt-in namespace")
 	}
 }
 
@@ -164,6 +196,59 @@ func TestCanonicalLiveURLInput(t *testing.T) {
 	_, err := a.Resolve(context.Background(), resolveParams(`{"channel":"https://chzzk.naver.com/live/`+syntheticChannel+`/"}`))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSupportedChannelInputFormsAndDescriptorPattern(t *testing.T) {
+	valid := []string{
+		"https://chzzk.naver.com/live/" + syntheticChannel,
+		"http://m.chzzk.naver.com/live/" + syntheticChannel + "/?share=1",
+		"https://m.chzzk.naver.com/" + syntheticChannel,
+		"https://chzzk.naver.com/" + syntheticChannel + "/?from=share",
+		"https://chzzk.naver.com/" + syntheticChannel + "/videos",
+		"https://m.chzzk.naver.com/" + syntheticChannel + "/videos/?videoType=&sortType=LATEST&page=1",
+		"https://chzzk.naver.com/" + syntheticChannel + "/videos/?page=10000&sortType=LATEST&videoType=",
+	}
+	pattern := regexp.MustCompile(NewAdapter().Descriptor().InputSchema.Fields[0].Constraints.Pattern)
+	for _, input := range valid {
+		if id, err := parseInput(json.RawMessage(`{"channel":"` + input + `"}`)); err != nil || id != syntheticChannel {
+			t.Errorf("parseInput(%q) = %q, %v", input, id, err)
+		}
+		if !pattern.MatchString(input) {
+			t.Errorf("descriptor pattern rejected supported input %q", input)
+		}
+	}
+	invalid := []string{
+		"https://chzzk.naver.com/videos/" + syntheticChannel,
+		"https://chzzk.naver.com/" + syntheticChannel + "/videos/123",
+		"https://chzzk.naver.com/" + syntheticChannel + "/videos?videoType=&sortType=LATEST&page=0",
+		"https://chzzk.naver.com/" + syntheticChannel + "/videos?videoType=&sortType=LATEST&page=10001",
+		"https://chzzk.naver.com/" + syntheticChannel + "/videos?videoType=&sortType=LATEST&page=1&x=1",
+		"https://chzzk.naver.com/" + syntheticChannel + "/videos?videoType=&videoType=&sortType=LATEST&page=1",
+		"https://chzzk.naver.com/" + syntheticChannel + "/videos?share=1",
+		"https://chzzk.naver.com/" + syntheticChannel + "?share=1&x=1",
+		"https://chzzk.naver.com@attacker.test/live/" + syntheticChannel,
+		"https://chzzk.naver.com:443/live/" + syntheticChannel,
+		"https://CHZZK.NAVER.COM/live/" + syntheticChannel,
+		"HTTPS://chzzk.naver.com/live/" + syntheticChannel,
+		"https://chzzk.naver.com/%2f" + syntheticChannel,
+	}
+	for _, input := range invalid {
+		if _, err := parseInput(json.RawMessage(`{"channel":"` + input + `"}`)); err == nil {
+			t.Errorf("parseInput accepted unsafe or ambiguous input %q", input)
+		}
+		if pattern.MatchString(input) {
+			t.Errorf("descriptor pattern accepted unsupported input %q", input)
+		}
+	}
+}
+
+func TestPublicAccessProjectionIsBroadcastScoped(t *testing.T) {
+	if publicAccess(nil) != "" || publicAccess(&liveDetail{Status: "CLOSED", Adult: true}) != "" {
+		t.Fatal("unknown or offline broadcast access must be omitted")
+	}
+	if publicAccess(&liveDetail{Status: "OPEN"}) != "public" || publicAccess(&liveDetail{Status: "OPEN", Adult: true}) != "age_restricted" {
+		t.Fatal("open broadcast access projection is incorrect")
 	}
 }
 

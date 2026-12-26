@@ -1,0 +1,52 @@
+{
+  "code": 200,
+  "content": {
+    "data": [
+      {
+        "channelId": "11111111111111111111111111111111",
+        "liveTitle": "Ambiguous channel",
+        "adult": false,
+        "channel": {"channelId": "22222222222222222222222222222222", "channelName": "Other ID"}
+      },
+      {
+        "channelId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "liveTitle": "Synthetic alpha stream",
+        "adult": false,
+        "liveImageUrl": "https://image.example.test/private-looking-url",
+        "channel": {
+          "channelId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "channelName": "Synthetic Alpha"
+        }
+      },
+      {
+        "channelId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "liveTitle": "Synthetic adult stream",
+        "adult": true,
+        "channel": {"channelId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "channelName": "Synthetic Adult"}
+      },
+      {
+        "channelId": "cccccccccccccccccccccccccccccccc",
+        "liveTitle": "Synthetic Beta Show",
+        "adult": false,
+        "channel": {"channelId": "cccccccccccccccccccccccccccccccc", "channelName": "Synthetic Beta"}
+      },
+      {
+        "channelId": "dddddddddddddddddddddddddddddddd",
+        "liveTitle": "Unknown adult flag",
+        "channel": {"channelId": "dddddddddddddddddddddddddddddddd", "channelName": "Synthetic Unknown"}
+      },
+      {
+        "channelId": "not-an-id",
+        "liveTitle": "Invalid synthetic item",
+        "adult": false,
+        "channel": {"channelId": "not-an-id", "channelName": "Synthetic Invalid"}
+      },
+      {
+        "channelId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "liveTitle": "https://example.test/external",
+        "adult": false,
+        "channel": {"channelId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "channelName": "Synthetic URL title"}
+      }
+    ]
+  }
+}

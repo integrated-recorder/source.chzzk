@@ -12,7 +12,7 @@ CHZZK의 공개 및 시청 권한이 확인된 라이브 방송을 Integrated Re
 
 ## 입력과 기능
 
-입력은 `channel` 하나입니다. 값은 32자리 16진수 CHZZK channel ID 또는 다음과 같은 canonical live URL입니다.
+입력은 `channel` 하나입니다. 값은 32자리 16진수 channel ID, `/live/{id}`, 채널 홈 `/{id}`, 동영상 목록 `/{id}/videos`입니다. `chzzk.naver.com`과 `m.chzzk.naver.com`의 HTTP·HTTPS 주소를 받습니다. 라이브와 홈 URL에는 단독 `share=1` 또는 `from=share` query를 허용합니다. 동영상 목록 query는 `videoType=`, `sortType=LATEST`, `page=1`부터 `page=10000`까지 각 한 번만 허용합니다. fragment, 비표준 포트, user 정보, 인코딩 경로, 모르는 query, 개별 동영상 주소는 거절합니다. 입력된 URL은 요청하지 않고 channel ID만 추출하며 리다이렉트를 따라가지 않습니다.
 
 ```json
 {"channel":"YOUR_32_HEX_CHANNEL_ID"}
@@ -22,7 +22,11 @@ CHZZK의 공개 및 시청 권한이 확인된 라이브 방송을 Integrated Re
 {"channel":"https://chzzk.naver.com/live/YOUR_32_HEX_CHANNEL_ID"}
 ```
 
-선택적 비밀 설정은 `NID_AUT`, `NID_SES`입니다. 선언한 capability는 `resolve`, `watch`, `metadata`, `refresh`입니다. 방송 session은 channel ID가 아니라 CHZZK의 방송별 `liveId`로 식별합니다.
+```json
+{"channel":"https://m.chzzk.naver.com/YOUR_32_HEX_CHANNEL_ID/videos?videoType=&sortType=LATEST&page=1"}
+```
+
+선택적 비밀 설정은 `NID_AUT`, `NID_SES`입니다. 선언한 capability는 `resolve`, `watch`, `metadata`, `refresh`, `resource_browse`입니다. 리소스 탐색은 CHZZK 공개 `/service/v1/lives?size=N` 목록의 익명 샘플만 사용하며 호출당 최대 20개입니다. 검색은 같은 샘플의 채널 이름과 라이브 제목을 대소문자 구분 없이 로컬 부분 문자열 검색합니다. 검색어를 CHZZK에 보내지 않고 cursor를 제공하지 않으며 성인 제한 또는 연령 확인 불가 항목은 제외합니다. 리소스에는 정규화한 채널 ID와 정제한 표시 이름만 들어갑니다. Core가 Resolve나 Watch에 `channel` 리소스를 제공하면 ID가 입력과 일치해야 합니다. ID와 URL 직접 입력은 계속 지원합니다. 방송 session은 channel ID가 아니라 CHZZK의 방송별 `liveId`로 식별합니다.
 
 ## CHZZK 처리 흐름
 
@@ -33,6 +37,7 @@ CHZZK의 공개 및 시청 권한이 확인된 라이브 방송을 Integrated Re
 - `mediaId == "HLS"`이고 `protocol == "HLS"`인 항목만 지원합니다. 원래의 절대 HTTPS `path`를 변경 없이 `manifest_url`로 전달하며 adapter는 manifest를 직접 가져오거나 분석하지 않습니다.
 - `openDate`는 한국 표준시(+09:00)로 변환해 watch의 `started_at`에 넣습니다. 없거나 파싱할 수 없으면 생략합니다. 방송별 `liveId`가 `session_ref`입니다.
 - `metadata`는 같은 `liveId`의 현재 방송을 재확인하고 제목만 Protocol v1 metadata timeline으로 반환합니다. category, category value, channel name, 원본 open date는 MediaSource의 opaque `metadata`에 보존합니다.
+- `MediaSource.metadata`에는 Core가 명시적으로 읽을 수 있는 `integrated_recorder_public_v1` 객체가 있습니다. 공개 필드는 `channel_id`, `channel_name`이며 값이 있을 때 `title`, `category`, `started_at`을 추가합니다. 권한 확인이 끝난 뒤 방송의 `access`는 `public` 또는 `age_restricted`입니다. 이 값은 계정이나 프로필이 아니라 방송 특성을 나타냅니다. `started_at`은 CHZZK open date를 한국 표준시로 해석한 RFC3339 값입니다. 없는 선택 필드는 생략합니다. 기존 최상위 opaque metadata는 이 opt-in 계약에 포함되지 않습니다. 쿠키, 서명 URL, refresh 데이터는 포함하지 않습니다.
 - signed manifest query에서 디코딩한 `hdnts` 값의 `exp`를 찾으면 `refresh_policy.expires_at`에 설정합니다. refresh는 만료 300초 전을 권하고 HTTP 401/403에서 요청하도록 표시합니다. `refresh`는 같은 `liveId`인지 확인하고 playback API를 다시 조회해 manifest URL, historical declaration, transform, expiry를 갱신합니다. 방송 종료 또는 교체 시 refresh는 오류를 반환하며, 이후 watch/resolve가 offline 또는 새 `liveId` session을 식별합니다.
 
 ## DVR/time-machine 상태

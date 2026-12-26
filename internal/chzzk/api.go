@@ -62,11 +62,23 @@ type refreshReference struct {
 }
 
 type sourceMetadata struct {
-	ChannelName       string  `json:"channel_name"`
-	Title             *string `json:"title,omitempty"`
-	LiveCategory      *string `json:"live_category,omitempty"`
-	LiveCategoryValue *string `json:"live_category_value,omitempty"`
-	OpenDate          *string `json:"open_date,omitempty"`
+	ChannelName       string         `json:"channel_name"`
+	Title             *string        `json:"title,omitempty"`
+	LiveCategory      *string        `json:"live_category,omitempty"`
+	LiveCategoryValue *string        `json:"live_category_value,omitempty"`
+	OpenDate          *string        `json:"open_date,omitempty"`
+	Public            publicMetadata `json:"integrated_recorder_public_v1"`
+}
+
+// publicMetadata is a deliberately small, versioned projection for Core. It
+// contains only values already returned by the public live-detail endpoint.
+type publicMetadata struct {
+	ChannelID   string     `json:"channel_id"`
+	ChannelName string     `json:"channel_name"`
+	Title       *string    `json:"title,omitempty"`
+	Category    *string    `json:"category,omitempty"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	Access      string     `json:"access,omitempty"`
 }
 
 func (c *apiClient) liveDetail(ctx context.Context, channelID string) (*liveDetail, error) {

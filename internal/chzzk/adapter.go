@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 )
 
 const channelIDField = "channel"
+const publicMetadataKey = "integrated_recorder_public_v1"
+const channelInputPattern = `^(?:[0-9A-Fa-f]{32}|https?://(?:m\.)?chzzk\.naver\.com/(?:live/[0-9A-Fa-f]{32}/?(?:\?(?:share=1|from=share))?|[0-9A-Fa-f]{32}/?(?:\?(?:share=1|from=share))?|[0-9A-Fa-f]{32}/videos/?(?:\?(?:videoType=&sortType=LATEST&page=(?:[1-9][0-9]{0,3}|10000)|videoType=&page=(?:[1-9][0-9]{0,3}|10000)&sortType=LATEST|sortType=LATEST&videoType=&page=(?:[1-9][0-9]{0,3}|10000)|sortType=LATEST&page=(?:[1-9][0-9]{0,3}|10000)&videoType=&page=(?:[1-9][0-9]{0,3}|10000)&videoType=&sortType=LATEST|page=(?:[1-9][0-9]{0,3}|10000)&sortType=LATEST&videoType=))?))$`
 
 // version is set from the release tag by the release workflow.
 var version = "0.1.1-dev"
@@ -55,14 +58,16 @@ func (*Adapter) Descriptor() protocol.Descriptor {
 			protocol.CapabilityWatch,
 			protocol.CapabilityMetadata,
 			protocol.CapabilityRefresh,
+			protocol.CapabilityResourceBrowse,
 		},
+		ResourceTypes: []protocol.ResourceType{{Type: channelResourceType}},
 		InputSchema: protocol.Schema{Fields: []protocol.Field{{
 			Key:         channelIDField,
 			Control:     "text",
-			Label:       "CHZZK channel ID or live URL",
-			Description: "A 32-character channel ID or canonical CHZZK live URL.",
+			Label:       "CHZZK channel ID or URL",
+			Description: "A CHZZK channel ID, live URL, channel home, or channel video-list URL.",
 			Required:    true,
-			Constraints: &protocol.Constraints{Pattern: `^(?:[0-9A-Fa-f]{32}|https?://chzzk\.naver\.com/live/[0-9A-Fa-f]{32}/?)$`},
+			Constraints: &protocol.Constraints{Pattern: channelInputPattern},
 		}}},
 		ConfigurationSchema: protocol.Schema{Fields: []protocol.Field{
 			{Key: "NID_AUT", Control: "secret", Label: "NID_AUT", Description: "Optional Naver session for all users of this installation. Use HTTPS."},
@@ -75,6 +80,9 @@ func (*Adapter) Descriptor() protocol.Descriptor {
 func (a *Adapter) Resolve(ctx context.Context, p protocol.ResolveParams) (protocol.ResolveResult, error) {
 	channelID, err := parseInput(p.Input)
 	if err != nil {
+		return protocol.ResolveResult{}, err
+	}
+	if err := validateResourceInput(channelID, p.Resource); err != nil {
 		return protocol.ResolveResult{}, err
 	}
 	client, err := a.client(p.Secrets, false)
@@ -101,6 +109,9 @@ func (a *Adapter) Resolve(ctx context.Context, p protocol.ResolveParams) (protoc
 func (a *Adapter) WatchCheck(ctx context.Context, p protocol.WatchCheckParams) (protocol.WatchCheckResult, error) {
 	channelID, err := parseInput(p.Input)
 	if err != nil {
+		return protocol.WatchCheckResult{}, err
+	}
+	if err := validateResourceInput(channelID, p.Resource); err != nil {
 		return protocol.WatchCheckResult{}, err
 	}
 	client, err := a.client(p.Secrets, false)
@@ -225,6 +236,11 @@ func (a *apiClient) resolveMedia(ctx context.Context, channelID string, detail *
 		LiveCategory:      detail.Category,
 		LiveCategoryValue: detail.CategoryValue,
 		OpenDate:          detail.OpenDate,
+		Public: publicMetadata{
+			ChannelID: channelID, ChannelName: detail.ChannelName,
+			Title: detail.Title, Category: detail.Category, StartedAt: parseOpenDate(detail.OpenDate),
+			Access: publicAccess(detail),
+		},
 	})
 	if err != nil {
 		return protocol.MediaSource{}, err
@@ -259,6 +275,16 @@ func (a *apiClient) resolveMedia(ctx context.Context, channelID string, detail *
 	return media, nil
 }
 
+func publicAccess(detail *liveDetail) string {
+	if detail == nil || !isOpen(detail) {
+		return ""
+	}
+	if detail.Adult {
+		return "age_restricted"
+	}
+	return "public"
+}
+
 func parseInput(raw json.RawMessage) (string, error) {
 	var fields map[string]json.RawMessage
 	if err := protocol.DecodeObject(raw, &fields); err != nil || len(fields) != 1 {
@@ -277,25 +303,89 @@ func parseInput(raw json.RawMessage) (string, error) {
 	}
 
 	parsed, err := url.Parse(channel)
-	if err != nil || parsed.Opaque != "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(channel, "#") {
+	if err != nil || parsed.Opaque != "" || parsed.User != nil || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(channel, "#") || strings.ContainsAny(channel, "\\\\\r\n\t") {
 		return "", errInvalidInput()
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || (!strings.HasPrefix(channel, "http://") && !strings.HasPrefix(channel, "https://")) {
 		return "", errInvalidInput()
 	}
-	if parsed.Host != "chzzk.naver.com" || parsed.RawPath != "" || parsed.EscapedPath() != parsed.Path {
+	host := strings.ToLower(parsed.Host)
+	if parsed.Host != host || (host != "chzzk.naver.com" && host != "m.chzzk.naver.com") || parsed.RawPath != "" || parsed.EscapedPath() != parsed.Path {
 		return "", errInvalidInput()
 	}
 	path := strings.TrimSuffix(parsed.Path, "/")
-	const prefix = "/live/"
-	if !strings.HasPrefix(path, prefix) {
+	var id string
+	if strings.HasPrefix(path, "/live/") {
+		id = strings.TrimPrefix(path, "/live/")
+		if parsed.Path != "/live/"+id && parsed.Path != "/live/"+id+"/" {
+			return "", errInvalidInput()
+		}
+	} else {
+		if strings.HasPrefix(path, "/") {
+			path = strings.TrimPrefix(path, "/")
+		}
+		parts := strings.Split(path, "/")
+		if len(parts) == 1 {
+			id = parts[0]
+		} else if len(parts) == 2 && parts[1] == "videos" {
+			id = parts[0]
+			if parsed.RawQuery != "" && validVideoListQuery(parsed.RawQuery) != nil {
+				return "", errInvalidInput()
+			}
+		} else {
+			return "", errInvalidInput()
+		}
+	}
+	if !channelIDPattern.MatchString(id) {
 		return "", errInvalidInput()
 	}
-	id := strings.TrimPrefix(path, prefix)
-	if !channelIDPattern.MatchString(id) || (parsed.Path != prefix+id && parsed.Path != prefix+id+"/") {
-		return "", errInvalidInput()
+	if strings.HasPrefix(path, "/live/") {
+		if parsed.RawQuery != "" && !validShareQuery(parsed.RawQuery) {
+			return "", errInvalidInput()
+		}
+	} else if !strings.HasSuffix(strings.TrimSuffix(parsed.Path, "/"), "/videos") {
+		if parsed.RawQuery != "" && !validShareQuery(parsed.RawQuery) {
+			return "", errInvalidInput()
+		}
 	}
 	return strings.ToLower(id), nil
+}
+
+func validShareQuery(raw string) bool { return raw == "share=1" || raw == "from=share" }
+
+func validVideoListQuery(raw string) error {
+	parts := strings.Split(raw, "&")
+	if len(parts) != 3 {
+		return errInvalidInput()
+	}
+	seen := map[string]string{}
+	for _, part := range parts {
+		pair := strings.SplitN(part, "=", 2)
+		if len(pair) != 2 || pair[0] == "" {
+			return errInvalidInput()
+		}
+		if _, ok := seen[pair[0]]; ok {
+			return errInvalidInput()
+		}
+		seen[pair[0]] = pair[1]
+	}
+	if len(seen) != 3 || seen["videoType"] != "" || seen["sortType"] != "LATEST" {
+		return errInvalidInput()
+	}
+	page := seen["page"]
+	if page == "" || len(page) > 5 || page[0] == '0' {
+		return errInvalidInput()
+	}
+	for _, r := range page {
+		if r < '0' || r > '9' {
+			return errInvalidInput()
+		}
+	}
+	n, err := strconv.Atoi(page)
+	if err != nil || n < 1 || n > 10000 {
+		return errInvalidInput()
+	}
+	return nil
 }
 
 func parseCurrent(current protocol.MediaSource) (channelID, liveID string, err error) {
@@ -315,6 +405,16 @@ func parseCurrent(current protocol.MediaSource) (channelID, liveID string, err e
 		return "", "", errInvalidMedia()
 	}
 	return reference.ChannelID, reference.LiveID, nil
+}
+
+func validateResourceInput(channelID string, resource *protocol.ResourceRef) error {
+	if resource == nil {
+		return nil
+	}
+	if resource.Type != channelResourceType || resource.Parent != nil || !channelIDPattern.MatchString(resource.ID) || strings.ToLower(resource.ID) != channelID {
+		return errInvalidInput()
+	}
+	return nil
 }
 
 func isOpen(detail *liveDetail) bool { return detail != nil && detail.Status == "OPEN" }

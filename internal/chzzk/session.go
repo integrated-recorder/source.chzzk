@@ -16,6 +16,8 @@ const (
 	statusURL = "https://comm-api.game.naver.com/nng_main/v1/user/getUserStatus"
 )
 
+var recentSessionTTL = 2 * time.Minute
+
 type session struct{ aut, ses string }
 
 // Protocol v1 supplies configuration to resolve, watch and metadata, but not
@@ -47,7 +49,7 @@ func (a *Adapter) client(secrets map[string]string, refresh bool) (*apiClient, e
 			}
 			r.value = s
 			var timer *time.Timer
-			timer = time.AfterFunc(2*time.Minute, func() {
+			timer = time.AfterFunc(recentSessionTTL, func() {
 				r.Lock()
 				defer r.Unlock()
 				if r.timer == timer {
