@@ -51,8 +51,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ steps.release.outputs.commit }}
         run: |
+          notes="$RUNNER_TEMP/notes.md"
+          if [[ -f "docs/RELEASE_NOTES_${GITHUB_REF_NAME}.md" ]]; then
+            cat "docs/RELEASE_NOTES_${GITHUB_REF_NAME}.md" > "$notes"
+          fi
+          printf '\nBuilt from `%s`.\n' "$SOURCE_COMMIT" >> "$notes"
           gh release create "${GITHUB_REF_NAME}" dist/integrated-recorder-adapter-chzzk_linux_* \
             --repo "${GITHUB_REPOSITORY}" \
-            --verify-tag \
+            --verify-tag --latest \
             --title "${GITHUB_REF_NAME}" \
-            --notes "CHZZK source plugin release built from ${SOURCE_COMMIT}."
+            --notes-file "$notes"

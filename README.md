@@ -2,7 +2,7 @@
 
 **상태: Experimental** · [공식 릴리스](https://github.com/integrated-recorder/source.chzzk/releases)
 
-릴리스 태그에서 Linux amd64 및 arm64 실행 파일을 빌드하며, 어댑터 descriptor에 태그 버전을 기록합니다. 로컬 빌드 버전은 `0.1.1-dev`입니다.
+릴리스 태그에서 Linux amd64 및 arm64 실행 파일을 빌드하며, 어댑터 descriptor에 태그 버전을 기록합니다. 로컬 빌드 버전은 `0.1.2-dev`입니다.
 
 CHZZK의 공개 및 시청 권한이 확인된 라이브 방송을 Integrated Recorder Adapter Protocol v1 `hls` MediaSource로 해석하는 독립 Go Source Plugin입니다. 방송 탐색, 상태 확인, 재생 주소 확인, 제목 메타데이터 갱신, 주소 refresh를 제공합니다.
 

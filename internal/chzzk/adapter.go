@@ -19,7 +19,7 @@ const publicMetadataKey = "integrated_recorder_public_v1"
 const channelInputPattern = `^(?:[0-9A-Fa-f]{32}|https?://(?:m\.)?chzzk\.naver\.com/(?:live/[0-9A-Fa-f]{32}/?(?:\?(?:share=1|from=share))?|[0-9A-Fa-f]{32}/?(?:\?(?:share=1|from=share))?|[0-9A-Fa-f]{32}/videos/?(?:\?(?:videoType=&sortType=LATEST&page=(?:[1-9][0-9]{0,3}|10000)|videoType=&page=(?:[1-9][0-9]{0,3}|10000)&sortType=LATEST|sortType=LATEST&videoType=&page=(?:[1-9][0-9]{0,3}|10000)|sortType=LATEST&page=(?:[1-9][0-9]{0,3}|10000)&videoType=&page=(?:[1-9][0-9]{0,3}|10000)&videoType=&sortType=LATEST|page=(?:[1-9][0-9]{0,3}|10000)&sortType=LATEST&videoType=))?))$`
 
 // version is set from the release tag by the release workflow.
-var version = "0.1.1-dev"
+var version = "0.1.2-dev"
 
 var channelIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 
